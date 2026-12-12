@@ -112,6 +112,7 @@ enum {
     OPT_IGNORE_VIDEO_ENCODER_CONSTRAINTS,
     OPT_NO_TERMINAL_TITLE,
     OPT_HWDEC,
+    OPT_VD_NAME,
 };
 
 struct sc_option {
@@ -981,6 +982,13 @@ static const struct sc_option options[] = {
                 "V4L2 sink.\n"
                 "Default is 0 (no buffering).\n"
                 "This option is only available on Linux.",
+    },
+    {
+        .longopt_id = OPT_VD_NAME,
+        .longopt = "vd-name",
+        .argdesc = "name",
+        .text = "Set the name of the virtual display created by scrcpy.\n"
+                "Default is \"scrcpy\".",
     },
     {
         .longopt_id = OPT_VIDEO_BUFFER,
@@ -1909,7 +1917,7 @@ parse_shortcut_mods_item(const char *item, size_t len) {
     }
 #undef STREQ
 
-    bool has_plus = strchr(item, '+');
+    bool has_plus = memchr(item, '+', len);
     if (has_plus) {
         LOGE("Shortcut mod combination with '+' is not supported anymore: "
              "'%.*s' (see #4741)", (int) len, item);
@@ -1931,7 +1939,6 @@ parse_shortcut_mods(const char *s, uint8_t *shortcut_mods) {
 
     for (;;) {
         const char *comma = strchr(s, ',');
-        assert(!comma || comma > s);
         size_t limit = comma ? (size_t) (comma - s) : strlen(s);
 
         enum sc_shortcut_mod mod = parse_shortcut_mods_item(s, limit);
@@ -2283,7 +2290,7 @@ parse_gamepad(const char *optarg, enum sc_gamepad_input_mode *mode) {
 #endif
     }
 
-    LOGE("Unsupported gamepad: %s (expected disabled or aoa)", optarg);
+    LOGE("Unsupported gamepad: %s (expected disabled, uhid or aoa)", optarg);
     return false;
 }
 
@@ -2968,6 +2975,13 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
             case OPT_NO_VD_SYSTEM_DECORATIONS:
                 opts->vd_system_decorations = false;
                 break;
+            case OPT_VD_NAME:
+                if (!*optarg) {
+                    LOGE("Virtual display name must not be empty");
+                    return false;
+                }
+                opts->vd_name = optarg;
+                break;
             case OPT_DISPLAY_IME_POLICY:
                 if (!parse_display_ime_policy(optarg,
                                               &opts->display_ime_policy)) {
@@ -3021,6 +3035,13 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
         LOGE("Unexpected additional argument: %s", argv[index]);
         return false;
     }
+
+    return true;
+}
+
+static bool
+validate_args(struct scrcpy_cli_args *args) {
+    struct scrcpy_options *opts = &args->opts;
 
     // If a TCP/IP address is provided, then tcpip must be enabled
     assert(opts->tcpip || !opts->tcpip_dst);
@@ -3278,7 +3299,7 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
 
     if (opts->mouse_input_mode != SC_MOUSE_INPUT_MODE_SDK
             && !opts->mouse_hover) {
-        LOGE("--no-mouse-over is specific to --mouse=sdk");
+        LOGE("--no-mouse-hover is specific to --mouse=sdk");
         return false;
     }
 
@@ -3297,6 +3318,11 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
         if (opts->display_ime_policy != SC_DISPLAY_IME_POLICY_UNDEFINED) {
             LOGE("--display-ime-policy is only available with "
                  "--video-source=display");
+            return false;
+        }
+
+        if (opts->vd_name) {
+            LOGE("--vd-name is only available with --video-source=display");
             return false;
         }
 
@@ -3333,7 +3359,9 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
             || opts->camera_facing != SC_CAMERA_FACING_ANY
             || opts->camera_fps
             || opts->camera_high_speed
-            || opts->camera_size) {
+            || opts->camera_size
+            || opts->camera_torch
+            || opts->camera_zoom) {
         LOGE("Camera options are only available with --video-source=camera");
         return false;
     }
@@ -3640,7 +3668,7 @@ scrcpy_launched_by_double_click(void) {
 #endif
 
 bool
-scrcpy_parse_args(struct scrcpy_cli_args *args, int argc, char *argv[]) {
+scrcpy_init_from_argv(struct scrcpy_cli_args *args, int argc, char *argv[]) {
     struct sc_getopt_adapter adapter;
     if (!sc_getopt_adapter_init(&adapter)) {
         LOGW("Could not create getopt adapter");
@@ -3669,5 +3697,13 @@ scrcpy_parse_args(struct scrcpy_cli_args *args, int argc, char *argv[]) {
 
     assert(args->pause_on_exit != SC_PAUSE_ON_EXIT_UNDEFINED);
 
-    return ret;
+    if (!ret) {
+        return false;
+    }
+
+    // Apply the log level before the options post-processing, which may log
+    // messages
+    sc_set_log_level(args->opts.log_level);
+
+    return validate_args(args);
 }
